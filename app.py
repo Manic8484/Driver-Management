@@ -42,15 +42,9 @@ def health(): return jsonify(status='ok')
 
 @app.post('/form-email')
 def ingest():
-   import hmac
-
-expected_token = os.environ.get("FORM_INGEST_TOKEN", "")
-provided_token = request.headers.get("X-Ingest-Token", "")
-
-if not expected_token or not hmac.compare_digest(
-    provided_token, expected_token
-):
-    return jsonify({"error": "Unauthorized"}), 401
+    token=os.environ.get('INGEST_TOKEN','')
+    if not token or not hmac.compare_digest(request.headers.get('X-Ingest-Token','').encode(),token.encode()):
+        return jsonify(error='Unauthorized'),401
     try:
         payload=request.get_json(silent=True)
         if not isinstance(payload,dict): raise ValueError('JSON object required')
@@ -63,9 +57,9 @@ if not expected_token or not hmac.compare_digest(
     ref=f['reference']; event=EVENTS[f['status'].lower()]
     try:
         with psycopg.connect(
-            dbname=os.environ["DATABASE"],
-            user=os.environ["DATABASE_USER"],
-            password=os.environ["DATABASE_USER_PASSWORD"],
+            dbname=os.environ['DATABASE'],
+            user=os.environ['DATABASE_USER'],
+            password=os.environ['DATABASE_USER_PASSWORD'],
             host=f"/cloudsql/{os.environ['INSTANCE_CONNECTION_NAME']}",
             row_factory=dict_row
         ) as conn:
