@@ -1,0 +1,5 @@
+<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Driver Management Login</title><body><h1>Driver Management</h1><button id="login">Sign in with Google</button><p id="msg"></p><script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {getAuth,GoogleAuthProvider,signInWithPopup,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+const auth=getAuth(initializeApp({{ firebase_config|tojson }}));document.getElementById('login').onclick=async()=>{try{const u=await signInWithPopup(auth,new GoogleAuthProvider());const r=await fetch('/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:await u.user.getIdToken()})});const j=await r.json();if(!r.ok)throw Error(j.error);location.assign(j.redirect)}catch(e){document.getElementById('msg').textContent=e.message;await signOut(auth)}};
+</script></body></html>

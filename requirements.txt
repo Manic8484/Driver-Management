@@ -1,3 +1,5 @@
 Flask>=3.1,<4
 psycopg[binary]>=3.2,<4
 gunicorn>=23,<24
+
+firebase-admin>=6,<8
