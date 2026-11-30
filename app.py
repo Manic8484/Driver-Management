@@ -56,7 +56,13 @@ def ingest():
     except (ValueError,KeyError,TypeError) as exc: return jsonify(error=str(exc)),400
     ref=f['reference']; event=EVENTS[f['status'].lower()]
     try:
-        with psycopg.connect(os.environ['DATABASE_URL'],row_factory=dict_row) as conn:
+        with psycopg.connect(
+            dbname=os.environ["DATABASE"],
+            user=os.environ["DATABASE_USER"],
+            password=os.environ["DATABASE_USER_PASSWORD"],
+            host=f"/cloudsql/{os.environ['INSTANCE_CONNECTION_NAME']}",
+            row_factory=dict_row
+        ) as conn:
             with conn.cursor() as cur:
                 # Serialize retries by message ID, and all events for a driver by row lock.
                 cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(mid,))
