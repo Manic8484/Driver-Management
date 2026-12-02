@@ -191,7 +191,7 @@ def init_board_auth(app):
     def protect():
         g.board_user = None
         
-        machine_paths = {'/form-email'}
+        machine_paths = {'/form-email', '/automation/run'}
         if request.path in machine_paths and request.method == 'POST':
             # Devices must never become unattended ingestion gateways.
             if BOARD_AUTH_MODE == 'DEVICE':

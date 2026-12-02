@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from flask import Flask, request, jsonify, g, render_template, redirect, url_for
 from board_auth import init_board_auth, BOARD_AUTH_MODE
+from automation import run as run_automation, next_session_anchor
 from datetime import date, time, timedelta
 from zoneinfo import ZoneInfo
 import psycopg
@@ -84,6 +85,9 @@ def ingest():
                 cur.execute('SELECT * FROM public.driver_current_status WHERE driver_reference=%s FOR UPDATE',(ref,)); s=cur.fetchone()
                 old=s['current_status']; stale=s['last_event_at'] is not None and at<=s['last_event_at']
                 new=old if stale else transition(old,s['previous_status'],event)
+                if not stale and old=='LOGGED_OFF' and event in ('BREAK_START','BREAK_END'):
+                    # A break notification alone must not revive a logged-off session.
+                    new=old
                 cur.execute('''INSERT INTO public.driver_status_events(driver_reference,driver_callsign,event_type,source,event_at,effective_at,message_id,previous_status,resulting_status,notes,raw_payload)
                     VALUES (%s,%s,%s,'FREEDOM_EMAIL',%s,%s,%s,%s,%s,%s,%s) RETURNING event_id''',
                     (ref,f.get('callsign'),event,at,None if stale else at,mid,old,new,'Late or equal timestamp; history only' if stale else None,Jsonb(payload)))
@@ -93,7 +97,7 @@ def ingest():
                     previous=old if changed else s['previous_status']
                     break_at=(at if old!='BREAK' else s['break_started_at']) if new=='BREAK' else None
                     cur.execute('''UPDATE public.driver_current_status SET current_status=%s,previous_status=%s,status_since=%s,last_logon_at=%s,last_logoff_at=%s,break_started_at=%s,last_event_id=%s,last_event_at=%s,updated_at=now() WHERE driver_reference=%s''',
-                        (new,previous,at if changed or s['status_since'] is None else s['status_since'],at if event=='LOGON' else s['last_logon_at'],at if event=='LOGOFF' else s['last_logoff_at'],break_at,eid,at,ref))
+                        (new,previous,at if changed or s['status_since'] is None else s['status_since'],next_session_anchor(s,new,at),at if event=='LOGOFF' else s['last_logoff_at'],break_at,eid,at,ref))
         return jsonify(event_id=eid,driver_reference=ref,status=new,history_only=stale,duplicate=False)
     except Exception:
         app.logger.exception('Driver status ingestion failed')
@@ -136,16 +140,17 @@ def status():
         x.schedule_type,x.notes,
         CASE WHEN x.schedule_type IN ('DAY_OFF','HOLIDAY','SICKNESS') THEN NULL ELSE COALESCE(x.expected_start,p.start_time) END expected_start,
         CASE WHEN x.schedule_type IN ('DAY_OFF','HOLIDAY','SICKNESS') THEN NULL ELSE COALESCE(x.expected_finish,p.finish_time) END expected_finish,
+        (SELECT max(e.event_at) FROM public.driver_status_events e WHERE e.driver_reference=d.driver_reference AND e.source='CONTROLLER' AND e.event_type='MARK_UNAVAILABLE' AND e.event_at >= GREATEST(COALESCE(s.last_logon_at,'-infinity'::timestamptz), (%s::date::timestamp AT TIME ZONE 'Europe/London'), COALESCE((SELECT max(a.event_at) FROM public.driver_status_events a WHERE a.driver_reference=d.driver_reference AND a.resulting_status='AVAILABLE' AND a.previous_status IS DISTINCT FROM 'AVAILABLE' AND a.effective_at IS NOT NULL), '-infinity'::timestamptz'))) last_checked_at,
         (SELECT count(*) FROM public.driver_status_queries q WHERE q.driver_reference=d.driver_reference AND q.query_status='OPEN') open_queries
         FROM public.drivers d LEFT JOIN public.driver_current_status s USING(driver_reference)
         LEFT JOIN public.driver_duty_patterns p ON p.driver_reference=d.driver_reference AND p.day_of_week=%s AND p.is_active AND d.duty_type='REGULAR'
         LEFT JOIN public.driver_duty_schedule x ON x.driver_reference=d.driver_reference AND x.duty_date=%s
-        WHERE d.is_active ORDER BY d.driver_callsign NULLS LAST,d.driver_firstname,d.driver_reference''',(day.isoweekday(),day)).fetchall()
+        WHERE d.is_active ORDER BY d.driver_callsign NULLS LAST,d.driver_firstname,d.driver_reference''',(day,day.isoweekday(),day)).fetchall()
     now=datetime.now(LONDON)
     for r in rows:
         due=r['expected_start'] is not None
         confirmed=r['confirmed_duty_start_at']
-        r['overdue']=day==today and due and now.time()>=r['expected_start'] and (not confirmed or confirmed.astimezone(LONDON).date()!=today) and r['current_status']!='BREAK'
+        r['overdue']=day==today and due and now.time()>=r['expected_start'] and (r['expected_finish'] is None or now.time()<r['expected_finish']) and (not confirmed or confirmed.astimezone(LONDON).date()!=today) and r['current_status']!='BREAK'
         r['visible']=due or (day==today and r['current_status'] in ('AVAILABLE','UNAVAILABLE','BREAK'))
     return jsonify(date=day.isoformat(),today=today.isoformat(),drivers=serial(rows))
 
@@ -174,7 +179,7 @@ def update_status():
         if event=='CONFIRM_AVAILABLE' and (not confirmed or confirmed.astimezone(LONDON).date()!=effective.astimezone(LONDON).date()): confirmed=effective
         eid=c.execute('''INSERT INTO public.driver_status_events(driver_reference,driver_callsign,event_type,source,event_at,effective_at,previous_status,resulting_status,recorded_by,notes) VALUES (%s,%s,%s,'CONTROLLER',%s,%s,%s,%s,%s,%s) RETURNING event_id''',(ref,d['driver_callsign'],event,now,effective,old,new,actor(),p.get('notes'))).fetchone()['event_id']
         changed=old!=new
-        c.execute('''UPDATE public.driver_current_status SET current_status=%s,previous_status=%s,status_since=%s,last_logon_at=%s,last_logoff_at=%s,break_started_at=%s,confirmed_duty_start_at=%s,last_event_id=%s,last_event_at=%s,updated_at=now() WHERE driver_reference=%s''',(new,old if changed else s['previous_status'],effective if changed else s['status_since'],effective if event=='LOGON' else s['last_logon_at'],effective if event=='LOGOFF' else s['last_logoff_at'],(s['break_started_at'] if old=='BREAK' else effective) if new=='BREAK' else None,confirmed,eid,now,ref))
+        c.execute('''UPDATE public.driver_current_status SET current_status=%s,previous_status=%s,status_since=%s,last_logon_at=%s,last_logoff_at=%s,break_started_at=%s,confirmed_duty_start_at=%s,last_event_id=%s,last_event_at=%s,updated_at=now() WHERE driver_reference=%s''',(new,old if changed else s['previous_status'],effective if changed else s['status_since'],next_session_anchor(s,new,min(effective,now)),effective if event=='LOGOFF' else s['last_logoff_at'],(s['break_started_at'] if old=='BREAK' else effective) if new=='BREAK' else None,confirmed,eid,now,ref))
     return jsonify(ok=True)
 
 @app.get('/api/drivers/register')
@@ -219,3 +224,19 @@ def events():
     with db() as c:
         rows=c.execute('''SELECT event_id,driver_reference,driver_callsign,event_type,source,event_at,effective_at,received_at,previous_status,resulting_status,recorded_by,notes FROM public.driver_status_events WHERE (%s='' OR driver_reference=%s) ORDER BY event_at DESC,event_id DESC LIMIT 200''',(request.args.get('driver',''),request.args.get('driver',''))).fetchall()
     return jsonify(events=serial(rows))
+
+
+@app.post('/automation/run')
+def automation_run():
+    if BOARD_AUTH_MODE != 'USER':
+        return jsonify(error='Not available on device service'),404
+    token=os.environ.get('DRIVER_AUTOMATION_TOKEN') or os.environ.get('INGEST_TOKEN','')
+    if not token or not hmac.compare_digest(request.headers.get('X-Ingest-Token','').encode(),token.encode()):
+        return jsonify(error='Unauthorized'),401
+    try:
+        with db() as c:
+            result=run_automation(c)
+        return jsonify(ok=True,**result)
+    except Exception:
+        app.logger.exception('Driver automation failed')
+        return jsonify(error='Driver automation failed'),500
