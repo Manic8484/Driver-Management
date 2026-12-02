@@ -140,7 +140,25 @@ def status():
         x.schedule_type,x.notes,
         CASE WHEN x.schedule_type IN ('DAY_OFF','HOLIDAY','SICKNESS') THEN NULL ELSE COALESCE(x.expected_start,p.start_time) END expected_start,
         CASE WHEN x.schedule_type IN ('DAY_OFF','HOLIDAY','SICKNESS') THEN NULL ELSE COALESCE(x.expected_finish,p.finish_time) END expected_finish,
-        (SELECT max(e.event_at) FROM public.driver_status_events e WHERE e.driver_reference=d.driver_reference AND e.source='CONTROLLER' AND e.event_type='MARK_UNAVAILABLE' AND e.event_at >= GREATEST(COALESCE(s.last_logon_at,'-infinity'::timestamptz), (%s::date::timestamp AT TIME ZONE 'Europe/London'), COALESCE((SELECT max(a.event_at) FROM public.driver_status_events a WHERE a.driver_reference=d.driver_reference AND a.resulting_status='AVAILABLE' AND a.previous_status IS DISTINCT FROM 'AVAILABLE' AND a.effective_at IS NOT NULL), '-infinity'::timestamptz')) last_checked_at,
+        (
+            SELECT max(e.event_at)
+            FROM public.driver_status_events e
+            WHERE e.driver_reference = d.driver_reference
+              AND e.source = 'CONTROLLER'
+              AND e.event_type = 'MARK_UNAVAILABLE'
+              AND e.event_at >= GREATEST(
+                  s.last_logon_at,
+                  (%s::date::timestamp AT TIME ZONE 'Europe/London'),
+                  (
+                      SELECT max(a.event_at)
+                      FROM public.driver_status_events a
+                      WHERE a.driver_reference = d.driver_reference
+                        AND a.resulting_status = 'AVAILABLE'
+                        AND a.previous_status IS DISTINCT FROM 'AVAILABLE'
+                        AND a.effective_at IS NOT NULL
+                  )
+              )
+        ) AS last_checked_at,
         (SELECT count(*) FROM public.driver_status_queries q WHERE q.driver_reference=d.driver_reference AND q.query_status='OPEN') open_queries
         FROM public.drivers d LEFT JOIN public.driver_current_status s USING(driver_reference)
         LEFT JOIN public.driver_duty_patterns p ON p.driver_reference=d.driver_reference AND p.day_of_week=%s AND p.is_active AND d.duty_type='REGULAR'
